@@ -303,12 +303,13 @@ public static class IlGenerator
                     else
                         instructions.Add(CilOpCodes.Ldloc, locals[field.Local]);
 
-                    LoadOperand(instruction.Operands[1], method, locals, writeLine, stringCtor);
+                    LoadOperand(instruction.Operands[1], method, locals, writeLine, stringCtor, field.Field.FieldType);
                     instructions.Add(CilOpCodes.Stfld, field.Field.ToFieldDescriptor(module));
                     break;
                 }
 
-                LoadOperand(instruction.Operands[1], method, locals, writeLine, stringCtor);
+                LoadOperand(instruction.Operands[1], method, locals, writeLine, stringCtor,
+                    instruction.Operands[0] is LocalVariable destinationLocal ? destinationLocal.Type : null);
                 StoreToOperand(instruction.Operands[0], method, locals, unusedLocals, writeLine);
                 break;
 
@@ -320,8 +321,9 @@ public static class IlGenerator
                     // The constructor's operand list ends with the native IL2CPP MethodInfo*
                     // argument, which has no managed-IL counterpart; load only the declared
                     // parameters, mirroring the Call case above.
-                    foreach (var argument in constructorCall.Operands.Skip(2).Take(constructor.Parameters.Count))
-                        LoadOperand(argument, method, locals, writeLine, stringCtor);
+                    var constructorArgs = constructorCall.Operands.Skip(2).Take(constructor.Parameters.Count).ToList();
+                    for (var i = 0; i < constructorArgs.Count; i++)
+                        LoadOperand(constructorArgs[i], method, locals, writeLine, stringCtor, constructor.Parameters[i].ParameterType);
 
                     instructions.Add(CilOpCodes.Newobj, importer.ImportMethod(constructor.ToMethodDescriptor(module)));
                     StoreToOperand(instruction.Operands[0], method, locals, unusedLocals, writeLine);
@@ -373,7 +375,7 @@ public static class IlGenerator
                 if (!targetMethod.IsStatic) // Load 'this' param
                 {
                     if ((instruction.Operands.Count - 1) >= thisParamIndex)
-                        LoadOperand(instruction.Operands[thisParamIndex], method, locals, writeLine, stringCtor);
+                        LoadOperand(instruction.Operands[thisParamIndex], method, locals, writeLine, stringCtor, targetMethod.DeclaringType);
                     else
                     {
                         instructions.Add(CilOpCodes.Ldstr, $"Non static method called without 'this' param ({instruction})");
@@ -385,9 +387,9 @@ public static class IlGenerator
                 // (the native IL2CPP MethodInfo* argument) that has no managed-IL counterpart, so
                 // take exactly the declared parameter count rather than everything left over.
                 var callParamIndex = instruction.OpCode == OpCode.Call ? (targetMethod.IsStatic ? 2 : 3) : (targetMethod.IsStatic ? 1 : 2);
-                var callParams = instruction.Operands.Skip(callParamIndex).Take(targetMethod.Parameters.Count);
-                foreach (var param in callParams)
-                    LoadOperand(param, method, locals, writeLine, stringCtor);
+                var callParams = instruction.Operands.Skip(callParamIndex).Take(targetMethod.Parameters.Count).ToList();
+                for (var i = 0; i < callParams.Count; i++)
+                    LoadOperand(callParams[i], method, locals, writeLine, stringCtor, targetMethod.Parameters[i].ParameterType);
 
                 instructions.Add(CilOpCodes.Call, importedMethod);
 
@@ -407,7 +409,7 @@ public static class IlGenerator
 
             case OpCode.Return:
                 if (!context.IsVoid && instruction.Operands.Count == 1)
-                    LoadOperand(instruction.Operands[0], method, locals, writeLine, stringCtor);
+                    LoadOperand(instruction.Operands[0], method, locals, writeLine, stringCtor, context.ReturnType);
                 instructions.Add(CilOpCodes.Ret);
                 break;
 
@@ -472,8 +474,13 @@ public static class IlGenerator
                     break;
                 }
 
-                LoadOperand(instruction.Operands[1], method, locals, writeLine, stringCtor);
-                LoadOperand(instruction.Operands[2], method, locals, writeLine, stringCtor);
+                // Reference equality can compare an object against null; type the zero operand so
+                // it becomes ldnull instead of an I4. Numeric comparisons keep their native types.
+                var isReferenceComparison = instruction.OpCode is OpCode.CheckEqual or OpCode.CheckNotEqual;
+                LoadOperand(instruction.Operands[1], method, locals, writeLine, stringCtor,
+                    isReferenceComparison ? OperandType(instruction.Operands[2]) : null);
+                LoadOperand(instruction.Operands[2], method, locals, writeLine, stringCtor,
+                    isReferenceComparison ? OperandType(instruction.Operands[1]) : null);
 
                 switch (instruction.OpCode)
                 {
@@ -585,13 +592,62 @@ public static class IlGenerator
         return null;
     }
 
+    private static TypeAnalysisContext? OperandType(object operand) =>
+        operand switch
+        {
+            LocalVariable local => local.Type,
+            FieldReference field => field.Field.FieldType,
+            _ => null
+        };
+
     private static void LoadOperand(object operand, MethodDefinition method,
-        Dictionary<LocalVariable, CilLocalVariable> locals, MemberReference writeLine, MemberReference stringCtor)
+        Dictionary<LocalVariable, CilLocalVariable> locals, MemberReference writeLine, MemberReference stringCtor,
+        TypeAnalysisContext? expectedType = null)
     {
         var instructions = method.CilMethodBody!.Instructions;
 
         var module = method.DeclaringModule!;
         var importer = module.DefaultImporter!;
+
+        // A native ISIL zero/pointer placeholder is not a managed reference. When the consumer
+        // expects a reference-typed value, emit ldnull so the resulting IL is verifiable instead
+        // of leaving an I4/I on the stack where an O is required. Pointer-like values (IntPtr,
+        // UIntPtr, Pointer/ByRef/Function-pointer/Runtime handles) are native integers and must
+        // keep their integer/pointer placeholder, not become null.
+        var expectedIsReference =
+            expectedType != null
+            && !expectedType.IsValueType
+            && expectedType is not (PointerTypeAnalysisContext or ByRefTypeAnalysisContext);
+        if (expectedIsReference && operand is int or uint or short or ushort or byte or sbyte or long or ulong)
+        {
+            instructions.Add(CilOpCodes.Ldnull);
+            return;
+        }
+
+        // Native ISIL leaves integer zero/one placeholders for typed constants (e.g. a float
+        // multiply by zero, or a native-int compare against a null handle). Emit a zero of the
+        // expected primitive category so the IL is verifiable instead of mixing I4/I with R4/R8/I8.
+        if (expectedType != null && operand is int or uint or short or ushort or byte or sbyte or long or ulong)
+        {
+            switch (expectedType.Type)
+            {
+                case LibCpp2IL.BinaryStructures.Il2CppTypeEnum.IL2CPP_TYPE_R4:
+                    instructions.Add(CilOpCodes.Ldc_R4, 0f);
+                    return;
+                case LibCpp2IL.BinaryStructures.Il2CppTypeEnum.IL2CPP_TYPE_R8:
+                    instructions.Add(CilOpCodes.Ldc_R8, 0d);
+                    return;
+                case LibCpp2IL.BinaryStructures.Il2CppTypeEnum.IL2CPP_TYPE_I8:
+                case LibCpp2IL.BinaryStructures.Il2CppTypeEnum.IL2CPP_TYPE_U8:
+                    instructions.Add(CilOpCodes.Ldc_I8, 0L);
+                    return;
+                case LibCpp2IL.BinaryStructures.Il2CppTypeEnum.IL2CPP_TYPE_I:
+                case LibCpp2IL.BinaryStructures.Il2CppTypeEnum.IL2CPP_TYPE_U:
+                    instructions.Add(CilOpCodes.Ldc_I4_0);
+                    instructions.Add(CilOpCodes.Conv_I);
+                    return;
+            }
+        }
 
         switch (operand)
         {
@@ -696,7 +752,30 @@ public static class IlGenerator
                 }
                 // The native address is unavailable in managed IL.  Keep the
                 // operand stack balanced with a pointer-sized zero instead of
-                // emitting a diagnostic call that consumes no value.
+                // emitting a diagnostic call that consumes no value. When a
+                // true reference is expected, null is the verifiable placeholder.
+                if (expectedType != null && !expectedType.IsValueType
+                    && expectedType is not (PointerTypeAnalysisContext or ByRefTypeAnalysisContext))
+                {
+                    instructions.Add(CilOpCodes.Ldnull);
+                    break;
+                }
+                if (expectedType != null && expectedType.Type is LibCpp2IL.BinaryStructures.Il2CppTypeEnum.IL2CPP_TYPE_R4)
+                {
+                    instructions.Add(CilOpCodes.Ldc_R4, 0f);
+                    break;
+                }
+                if (expectedType != null && expectedType.Type is LibCpp2IL.BinaryStructures.Il2CppTypeEnum.IL2CPP_TYPE_R8)
+                {
+                    instructions.Add(CilOpCodes.Ldc_R8, 0d);
+                    break;
+                }
+                if (expectedType != null && expectedType.Type is LibCpp2IL.BinaryStructures.Il2CppTypeEnum.IL2CPP_TYPE_I8
+                    or LibCpp2IL.BinaryStructures.Il2CppTypeEnum.IL2CPP_TYPE_U8)
+                {
+                    instructions.Add(CilOpCodes.Ldc_I8, 0L);
+                    break;
+                }
                 instructions.Add(CilOpCodes.Ldc_I4_0);
                 instructions.Add(CilOpCodes.Conv_I);
                 break;
@@ -715,6 +794,23 @@ public static class IlGenerator
                     instructions.Add(CilOpCodes.Ldnull);
                     break;
                 }
+
+                // In a numeric/pointer context (a comparison against a runtime type handle, or a
+                // native-int operand), the metadata usage is the raw token, not the System.Type
+                // object; loading the Type would put an O where an I is expected.
+                if (expectedType != null
+                    && (expectedType is PointerTypeAnalysisContext or ByRefTypeAnalysisContext
+                        || expectedType.Type is LibCpp2IL.BinaryStructures.Il2CppTypeEnum.IL2CPP_TYPE_I
+                            or LibCpp2IL.BinaryStructures.Il2CppTypeEnum.IL2CPP_TYPE_U
+                            or LibCpp2IL.BinaryStructures.Il2CppTypeEnum.IL2CPP_TYPE_I8
+                            or LibCpp2IL.BinaryStructures.Il2CppTypeEnum.IL2CPP_TYPE_U8
+                            or LibCpp2IL.BinaryStructures.Il2CppTypeEnum.IL2CPP_TYPE_I4
+                            or LibCpp2IL.BinaryStructures.Il2CppTypeEnum.IL2CPP_TYPE_U4))
+                {
+                    instructions.Add(CilOpCodes.Ldtoken, typeDefOrRef);
+                    break;
+                }
+
                 instructions.Add(CilOpCodes.Ldtoken, typeDefOrRef);
                 var typeRef = module.CorLibTypeFactory.CorLibScope.CreateTypeReference("System", "Type");
                 var getTypeFromHandle = typeRef
@@ -724,6 +820,14 @@ public static class IlGenerator
                 instructions.Add(CilOpCodes.Call, importer.ImportMethod(getTypeFromHandle));
                 break;
             default:
+                // A raw register/native operand is not a managed reference; preserve stack
+                // balance with the least harmful placeholder for the expected category.
+                if (expectedType != null && !expectedType.IsValueType
+                    && expectedType is not (PointerTypeAnalysisContext or ByRefTypeAnalysisContext))
+                {
+                    instructions.Add(CilOpCodes.Ldnull);
+                    break;
+                }
                 instructions.Add(CilOpCodes.Ldc_I4_0);
                 instructions.Add(CilOpCodes.Conv_I);
                 break;
