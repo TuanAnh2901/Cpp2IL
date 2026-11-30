@@ -12,9 +12,9 @@ namespace LibCpp2IL.BinaryStructures
             public ulong genericMethodPointersCount;
             public ulong genericMethodPointers;
             
-            //Present in v27.1 and v24.5, but not v27.0
-            [Version(Min = 27.1f)]
+            //genericAdjustorThunks (pointer only) - present in v27.1+
             [Version(Min = 24.5f, Max = 24.5f)]
+            [Version(Min = 27.1f)]
             public ulong genericAdjustorThunks;
             
             public ulong invokerPointersCount;

@@ -65,6 +65,9 @@ namespace Cpp2IL
         [Option("skip-method-dumps", HelpText = "Disable method dump files.")]
         public bool DisableMethodDumps { get; set; }
 
+        [Option("skip-dummy-dlls", HelpText = "Skip MakeDummyDLLs step (init only, then exit). Useful when metadata has type-definition quirks that crash stub building.")]
+        public bool SkipDummyDlls { get; set; }
+
         [Option("just-give-me-dlls-asap-dammit", HelpText = "Shorthand for --parallel --skip-method-dumps --experimental-enable-il-to-assembly-please --throw-safety-out-the-window --skip-metadata-txts")]
         public bool UserIsImpatient { get; set; }
         

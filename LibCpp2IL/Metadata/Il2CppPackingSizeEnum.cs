@@ -28,7 +28,8 @@ namespace LibCpp2IL.Metadata
             Il2CppPackingSizeEnum.ThirtyTwo => 32,
             Il2CppPackingSizeEnum.SixtyFour => 64,
             Il2CppPackingSizeEnum.OneHundredTwentyEight => 128,
-            _ => throw new ArgumentOutOfRangeException(nameof(size), size, null)
+            // SK: tolerate garbage packing-size nibble in packed metadata (non-fatal, 0 = default)
+            _ => 0
         };
     }
 }

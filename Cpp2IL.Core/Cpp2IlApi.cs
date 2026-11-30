@@ -240,6 +240,55 @@ namespace Cpp2IL.Core
             LibCpp2IlMain.Reset();
         }
 
+        public static void DumpMethodPointersForSkippedMode(string outputRoot)
+        {
+            CheckLibInitialized();
+            Directory.CreateDirectory(outputRoot);
+            var path = Path.Combine(outputRoot, "methods_pointers.tsv");
+            using var sw = new StreamWriter(path);
+            sw.WriteLine("methodId\tfullName\tnamespace\tclass\tname\tmethodToken\tmethodIndex\trva");
+            var meta = LibCpp2IlMain.TheMetadata!;
+            var binary = LibCpp2IlMain.Binary!;
+            for (var i = 0; i < meta.methodDefs.Length; i++)
+            {
+                var m = meta.methodDefs[i];
+                string fullName, ns, cls, name;
+                uint token = 0;
+                int methodIdx = -1;
+                ulong rva = 0;
+                try
+                {
+                    name = m.Name ?? "";
+                    token = m.token;
+                    methodIdx = m.MethodIndex;
+                    var dt = m.DeclaringType;
+                    if (dt != null)
+                    {
+                        cls = dt.Name ?? "";
+                        ns = dt.Namespace ?? "";
+                        fullName = (ns.Length > 0 ? ns + "." : "") + cls + "." + name;
+                    }
+                    else
+                    {
+                        cls = ns = ""; fullName = name;
+                    }
+                    rva = m.MethodPointer;
+                }
+                catch (Exception e)
+                {
+                    name = ""; fullName = "<error>"; ns = cls = "";
+                    rva = 0; token = 0;
+                }
+                if (rva > 0 && binary != null)
+                {
+                    try { rva = binary.GetRVA(rva); } catch { }
+                }
+                sw.WriteLine($"{i}\t{fullName}\t{ns}\t{cls}\t{name}\t{token:X8}\t{methodIdx}\t{rva:X}");
+            }
+            sw.Flush();
+            Logger.InfoNewline($"Wrote {path}");
+        }
+
         public static List<AssemblyDefinition> MakeDummyDLLs(bool suppressAttributes = false)
         {
             CheckLibInitialized();

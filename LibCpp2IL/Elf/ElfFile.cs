@@ -394,7 +394,10 @@ namespace LibCpp2IL.Elf
         private void ProcessInitializers()
         {
             if (!(GetDynamicEntryOfType(ElfDynamicType.DT_INIT_ARRAY) is { } dtInitArray) || !(GetDynamicEntryOfType(ElfDynamicType.DT_INIT_ARRAYSZ) is { } dtInitArraySz))
+            {
+                _initializerPointers = new List<long>();
                 return;
+            }
 
             var pInitArray = (ulong) MapVirtualAddressToRaw(dtInitArray.Value);
             var count = dtInitArraySz.Value / (ulong) (is32Bit ? 4 : 8);
@@ -590,6 +593,18 @@ namespace LibCpp2IL.Elf
 
         private (ulong codeReg, ulong metaReg) FindCodeAndMetadataRegDefaultBehavior()
         {
+            // SK override: allow pre-known registration addresses via env (5play-packed .so
+            // has pointers zeroed on disk; reloc-apply restores them, but the mscorlib
+            // disassembly search still fails on the stripped/packed init path).
+            var envCode = Environment.GetEnvironmentVariable("SK_CODE_REG");
+            var envMeta = Environment.GetEnvironmentVariable("SK_META_REG");
+            if (!string.IsNullOrEmpty(envCode) && !string.IsNullOrEmpty(envMeta))
+            {
+                var c = Convert.ToUInt64(envCode, 16);
+                var m = Convert.ToUInt64(envMeta, 16);
+                LibLogger.VerboseNewline($"Using SK env registrations code=0x{c:X} meta=0x{m:X}");
+                return (c, m);
+            }
             
                 LibLogger.VerboseNewline("Searching for il2cpp structures in an ELF binary using non-arch-specific method...");
                 // var searcher = new BinarySearcher(this, LibCpp2IlMain.TheMetadata!.methodDefs.Count(x => x.methodIndex >= 0), LibCpp2IlMain.TheMetadata!.typeDefs.Length);

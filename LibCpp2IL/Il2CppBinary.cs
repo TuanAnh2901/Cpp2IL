@@ -193,17 +193,27 @@ namespace LibCpp2IL
             LibLogger.Verbose("\tReading generic methods...");
             start = DateTime.Now;
             genericMethodDictionary = new Dictionary<int, ulong>();
-            foreach (var table in genericMethodTables)
+            // SK: generic table stride mismatch on v31 (entries are 8B {gmIdx,methodIdx});
+            // the full loop crashes. Generic method pointers are not needed for normal
+            // method->RVA resolution (codegen module method pointers cover those).
+            try
             {
-                var genericMethodIndex = table.genericMethodIndex;
-                var genericMethodPointerIndex = table.indices.methodIndex;
-
-                var methodDefIndex = GetGenericMethodFromIndex(genericMethodIndex, genericMethodPointerIndex, out _);
-
-                if (!genericMethodDictionary.ContainsKey(methodDefIndex) && genericMethodPointerIndex < genericMethodPointers.Length)
+                foreach (var table in genericMethodTables)
                 {
-                    genericMethodDictionary.TryAdd(methodDefIndex, genericMethodPointers[genericMethodPointerIndex]);
+                    var genericMethodIndex = table.genericMethodIndex;
+                    var genericMethodPointerIndex = table.indices.methodIndex;
+
+                    var methodDefIndex = GetGenericMethodFromIndex(genericMethodIndex, genericMethodPointerIndex, out _);
+
+                    if (!genericMethodDictionary.ContainsKey(methodDefIndex) && genericMethodPointerIndex < genericMethodPointers.Length)
+                    {
+                        genericMethodDictionary.TryAdd(methodDefIndex, genericMethodPointers[genericMethodPointerIndex]);
+                    }
                 }
+            }
+            catch (Exception e)
+            {
+                LibLogger.VerboseNewline($"WARNING: generic method enumeration failed (non-fatal): {e.Message}");
             }
 
             LibLogger.VerboseNewline($"OK ({(DateTime.Now - start).TotalMilliseconds} ms)");
@@ -358,8 +368,15 @@ namespace LibCpp2IL
                     return methodPointer;
                 }
 
+                // SK: guard module index / ptr bounds (packed binary oddities) - non-fatal 0.
+                if (imageIndex < 0 || imageIndex >= codeGenModuleMethodPointers.Length)
+                    return 0;
                 var ptrs = codeGenModuleMethodPointers[imageIndex];
                 var methodPointerIndex = methodToken & 0x00FFFFFFu;
+                // SK: guard out-of-range (packed binary may have odd module splits);
+                // returning 0 leaves MethodPointer null and method unmap-able, non-fatal.
+                if (methodPointerIndex == 0 || methodPointerIndex - 1 >= ptrs.Length)
+                    return 0;
                 return ptrs[methodPointerIndex - 1];
             }
             else

@@ -339,6 +339,7 @@ namespace Cpp2IL
             result.IlToAsmContinueThroughErrors = options.ThrowSafetyOutTheWindow;
             result.RecoverPartialMethods = options.RecoverPartialMethods;
             result.DisableMethodDumps = options.DisableMethodDumps;
+            result.SkipDummyDlls = options.SkipDummyDlls;
             result.SimpleAttributeRestoration = options.SimpleAttributeRestoration;
             result.WasmFrameworkJsFile = options.WasmFrameworkFilePath;
 
@@ -440,6 +441,14 @@ namespace Cpp2IL
                 WasmFile.RemappedDynCallFunctions = null;
 
             Cpp2IlApi.InitializeLibCpp2Il(runtimeArgs.PathToAssembly, runtimeArgs.PathToMetadata, runtimeArgs.UnityVersion, runtimeArgs.EnableRegistrationPrompts);
+
+            if (runtimeArgs.SkipDummyDlls)
+            {
+                Logger.InfoNewline("Skipping dummy DLLs, dumping method pointers then exiting.");
+                Cpp2IlApi.DumpMethodPointersForSkippedMode(runtimeArgs.OutputRootDirectory);
+                Logger.InfoNewline("Done.");
+                Environment.Exit(0);
+            }
 
             Cpp2IlApi.MakeDummyDLLs(runtimeArgs.SuppressAttributes);
 

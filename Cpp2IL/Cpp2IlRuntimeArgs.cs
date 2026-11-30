@@ -27,6 +27,7 @@ namespace Cpp2IL
         public bool Parallel;
         public bool SimpleAttributeRestoration;
         public bool DisableMethodDumps;
+        public bool SkipDummyDlls;
 
         public bool EnableVerboseLogging;
 
