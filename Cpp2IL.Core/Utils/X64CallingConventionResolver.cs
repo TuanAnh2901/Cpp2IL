@@ -174,7 +174,10 @@ public class X64CallingConventionResolver : BaseCallingConventionResolver
                 }
                 else
                 {
-                    args.Add(new StackOffset((i - 4) * ptrSize));
+                    // MSVC reserves a 0x20 (32-byte) shadow space above rsp at the call site,
+                    // so the first stack argument lives at [rsp+0x20], not [rsp+0]. StackOffset
+                    // here is relative to rsp at the call, matching how [rsp+disp] writes lift.
+                    args.Add(new StackOffset(4 * ptrSize + (i - 4) * ptrSize));
                 }
 
                 i++;
